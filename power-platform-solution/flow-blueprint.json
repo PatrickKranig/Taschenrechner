@@ -1,0 +1,85 @@
+{
+  "name": "pp-ConnectionReferenceHealthCheck",
+  "type": "Scheduled",
+  "trigger": {
+    "kind": "Recurrence",
+    "frequency": "Day",
+    "interval": 1,
+    "timeZone": "UTC"
+  },
+  "variables": [
+    { "name": "targetEnvironmentId", "type": "string" },
+    { "name": "issues", "type": "array", "default": [] }
+  ],
+  "actions": [
+    {
+      "name": "List_Flows_As_Admin",
+      "connector": "PowerAutomateManagement",
+      "operation": "ListFlowsAsAdmin",
+      "inputs": {
+        "environment": "@{variables('targetEnvironmentId')}"
+      }
+    },
+    {
+      "name": "For_Each_Flow",
+      "type": "Foreach",
+      "foreach": "@{body('List_Flows_As_Admin')?['value']}",
+      "actions": [
+        {
+          "name": "Get_Flow_As_Admin",
+          "connector": "PowerAutomateManagement",
+          "operation": "GetFlowAsAdmin",
+          "inputs": {
+            "environment": "@{variables('targetEnvironmentId')}",
+            "flowName": "@{items('For_Each_Flow')?['name']}"
+          }
+        },
+        {
+          "name": "For_Each_ConnectionReference",
+          "type": "Foreach",
+          "foreach": "@{coalesce(body('Get_Flow_As_Admin')?['properties']?['connectionReferences'], createArray())}",
+          "actions": [
+            {
+              "name": "List_Connections_As_Admin",
+              "connector": "PowerAutomateManagement",
+              "operation": "ListConnectionsAsAdmin",
+              "inputs": {
+                "environment": "@{variables('targetEnvironmentId')}"
+              }
+            },
+            {
+              "name": "Detect_Action_Required",
+              "type": "Compose",
+              "inputs": {
+                "flowState": "@{body('Get_Flow_As_Admin')?['properties']?['state']}",
+                "connectionFound": "@{contains(string(body('List_Connections_As_Admin')), items('For_Each_ConnectionReference')?['connectionName'])}",
+                "connectionReference": "@{items('For_Each_ConnectionReference')}",
+                "actionRequired": "@{or(not(equals(body('Get_Flow_As_Admin')?['properties']?['state'], 'Started')), not(contains(string(body('List_Connections_As_Admin')), items('For_Each_ConnectionReference')?['connectionName'])))}"
+              }
+            },
+            {
+              "name": "Write_Dataverse_Log",
+              "connector": "Dataverse",
+              "operation": "AddARow",
+              "inputs": {
+                "table": "pp_flowconnectionhealth",
+                "item": {
+                  "pp_name": "@{concat(body('Get_Flow_As_Admin')?['properties']?['displayName'], ' | ', items('For_Each_ConnectionReference')?['displayName'])}",
+                  "pp_flowid": "@{items('For_Each_Flow')?['name']}",
+                  "pp_flowname": "@{body('Get_Flow_As_Admin')?['properties']?['displayName']}",
+                  "pp_connectionreferenceid": "@{items('For_Each_ConnectionReference')?['id']}",
+                  "pp_connectionreferencename": "@{items('For_Each_ConnectionReference')?['displayName']}",
+                  "pp_connectionid": "@{items('For_Each_ConnectionReference')?['connectionName']}",
+                  "pp_flowstate": "@{body('Get_Flow_As_Admin')?['properties']?['state']}",
+                  "pp_actionrequired": "@{outputs('Detect_Action_Required')?['actionRequired']}",
+                  "pp_actionreason": "@{if(outputs('Detect_Action_Required')?['actionRequired'], 'Connection oder Flow-Status prüfen / neu verbinden', 'Kein Handlungsbedarf')}",
+                  "pp_checkedat": "@{utcNow()}"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
